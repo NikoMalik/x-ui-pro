@@ -136,7 +136,7 @@ xui-tools
 | `health` | services, nginx config, cert days left, disk, memory |
 | `cert [force]` | renew certs now, stops nginx for a few seconds |
 | `dns [domains]` | AdGuard Home answer and lookup time |
-| `site [1-50]` | replace the fake cover site |
+| `site [name\|list\|undo\|dir\|zip]` | new fake cover site: random template, or your own folder or zip, with robots.txt, sitemap, favicon, 404 page, title from the domain and old file dates |
 | `subpage [0\|1]` | reinstall the web sub page with current paths |
 | `backup` | tar of db, nginx, certs to `/root/xui-backups`, keeps last 7 |
 | `ban <ip>` / `unban <ip>` | block or unblock an IP with ufw, local and private IPs refused |

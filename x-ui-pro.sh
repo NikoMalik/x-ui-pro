@@ -315,7 +315,7 @@ server {
 	if (\$ssl_server_name !~* ^(.+\.)?$domain\$ ) {set \$safe "\${safe}0"; }
 	if (\$safe = 10){return 444;}
 	if (\$request_uri ~ "(\"|'|\`|~|,|:|--|;|%|\\$|&&|\?\?|0x00|0X00|\||\\|\{|\}|\[|\]|<|>|\.\.\.|\.\.\/|\/\/\/)"){set \$hack 1;}
-	error_page 400 401 402 403 500 501 502 503 504 =404 /404;
+	error_page 400 401 402 403 500 501 502 503 504 =404 /404.html;
 	proxy_intercept_errors on;
 	#X-UI Admin Panel
 	location /${panel_path}/ {
@@ -358,6 +358,7 @@ server {
 EOF
 
 cat > "/etc/nginx/snippets/includes.conf" << EOF
+include /etc/nginx/snippets/site-extras*.conf;
   	#sub2sing-box
 	location /${sub2singbox_path}/ {
 		proxy_redirect off;
@@ -505,7 +506,7 @@ server {
 	if (\$ssl_server_name !~* ^(.+\.)?${reality_domain}\$ ) {set \$safe "\${safe}0"; }
 	if (\$safe = 10){return 444;}
 	if (\$request_uri ~ "(\"|'|\`|~|,|:|--|;|%|\\$|&&|\?\?|0x00|0X00|\||\\|\{|\}|\[|\]|<|>|\.\.\.|\.\.\/|\/\/\/)"){set \$hack 1;}
-	error_page 400 401 402 403 500 501 502 503 504 =404 /404;
+	error_page 400 401 402 403 500 501 502 503 504 =404 /404.html;
 	proxy_intercept_errors on;
 	#X-UI Admin Panel
 	location /${panel_path}/ {
@@ -1186,7 +1187,9 @@ su -c "/usr/bin/sub2sing-box server --bind 127.0.0.1 --port 8080 & disown" root
 
 ######################install_fake_site#################################################################
 
-sudo su -c "bash <(wget -qO- https://raw.githubusercontent.com/mozaroc/x-ui-pro/refs/heads/master/randomfakehtml.sh)"
+apt-get install -y -q unzip
+wget -qO /usr/local/bin/xui-tools https://raw.githubusercontent.com/NikoMalik/x-ui-pro/master/xui-tools.sh && chmod +x /usr/local/bin/xui-tools
+/usr/local/bin/xui-tools site || msg_err "fake site install failed, run later: xui-tools site"
 
 ######################install_web_sub_page##############################################################
 

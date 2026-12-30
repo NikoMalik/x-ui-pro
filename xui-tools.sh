@@ -57,6 +57,8 @@ cmd_snapshot() {
 	local json
 	json=$(api_online) || exit 1
 	mkdir -p "$(dirname "$SEEN")"
+	exec 9> "${SEEN}.lock"
+	flock -w 30 9 || exit 1
 	touch "$SEEN"
 	online_rows <<< "$json" | merge_seen "$SEEN" > "${SEEN}.tmp" && mv "${SEEN}.tmp" "$SEEN"
 }
@@ -258,19 +260,133 @@ panel_domain() {
 	db_setting webCertFile | sed -n 's|^root/cert/\([^/]*\)/.*|\1|p; s|^etc/letsencrypt/live/\([^/]*\)/.*|\1|p' | head -1
 }
 
+FAKE_SRC=/var/lib/xui-tools/randomfakehtml-master
+
+site_templates() {
+	if [[ ! -d "$FAKE_SRC" ]]; then
+		if [[ -d /root/randomfakehtml-master ]]; then
+			FAKE_SRC=/root/randomfakehtml-master
+		else
+			command -v unzip >/dev/null || apt-get install -y -q unzip >/dev/null
+			local z
+			z=$(mktemp)
+			curl -fsSL https://github.com/GFW4Fun/randomfakehtml/archive/refs/heads/master.zip -o "$z" || { echo "templates download failed"; rm -f "$z"; exit 1; }
+			mkdir -p "$(dirname "$FAKE_SRC")"
+			unzip -q "$z" -d "$(dirname "$FAKE_SRC")" || { echo "unzip failed"; rm -f "$z"; exit 1; }
+			rm -f "$z"
+		fi
+	fi
+	find "$FAKE_SRC" -mindepth 1 -maxdepth 1 -type d ! -name assets ! -name '.*' -printf '%f\n' | sort
+}
+
+site_favicon() {
+	python3 - "$1" "$2" <<'EOF'
+import struct, sys
+r, g, b = (int(sys.argv[2][i:i + 2], 16) for i in (0, 2, 4))
+px = bytearray()
+for y in range(16):
+    for x in range(16):
+        inside = (x - 7.5) ** 2 + (y - 7.5) ** 2 <= 56
+        px += bytes((b, g, r, 255)) if inside else bytes(4)
+bmp = struct.pack('<IiiHHIIiiII', 40, 16, 32, 1, 32, 0, len(px) + 64, 0, 0, 0, 0) + px + bytes(64)
+ico = struct.pack('<HHH', 0, 1, 1) + struct.pack('<BBBBHHII', 16, 16, 0, 0, 1, 32, len(bmp), 22) + bmp
+open(sys.argv[1], 'wb').write(ico)
+EOF
+}
+
+site_extras() {
+	local d="$1" name="$2" ts="$3" day f u
+	day=$(date -u -d "@$ts" +%F)
+	find "$d" -name '*.html' -exec perl -0pi -e "s{<title>.*?</title>}{<title>$name</title>}is" {} +
+	if [[ ! -f "$d/404.html" ]]; then
+		cat > "$d/404.html" <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found | $name</title>
+<style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;color:#333;background:#fafafa}main{text-align:center;padding:16px}h1{font-size:64px;margin:0}a{color:#2563eb}</style></head>
+<body><main><h1>404</h1><p>The page you are looking for does not exist or was moved</p><p><a href="/">Back to $name</a></p></main></body>
+</html>
+EOF
+	fi
+	[[ -f "$d/favicon.ico" ]] || site_favicon "$d/favicon.ico" "$(openssl rand -hex 3)"
+	printf 'User-agent: *\nDisallow:\n\nSitemap: https://__HOST__/sitemap.xml\n' > "$d/robots.txt"
+	{
+		echo '<?xml version="1.0" encoding="UTF-8"?>'
+		echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+		while IFS= read -r f; do
+			u="${f#./}"
+			u="${u%index.html}"
+			echo "  <url><loc>https://__HOST__/$u</loc><lastmod>$day</lastmod></url>"
+		done < <(cd "$d" && find . -name '*.html' ! -name 404.html | sort)
+		echo '</urlset>'
+	} > "$d/sitemap.xml"
+}
+
+site_nginx() {
+	local inc=/etc/nginx/snippets/includes.conf f files
+	files=$(grep -l '=404 /404;' /etc/nginx/sites-available/* 2>/dev/null)
+	[[ -f "$inc" ]] && ! grep -q 'site-extras' "$inc" && files="$files $inc"
+	for f in $files; do cp -a "$f" "$f.xui-bak"; done
+	cat > /etc/nginx/snippets/site-extras.conf <<'EOF'
+error_page 404 /404.html;
+location = /404.html { internal; }
+location = /robots.txt { sub_filter_types *; sub_filter '__HOST__' $host; sub_filter_once off; }
+location = /sitemap.xml { sub_filter_types *; sub_filter '__HOST__' $host; sub_filter_once off; }
+EOF
+	[[ -f "$inc" ]] && ! grep -q 'site-extras' "$inc" && sed -i '1i include /etc/nginx/snippets/site-extras*.conf;' "$inc"
+	for f in $files; do sed -i 's|=404 /404;|=404 /404.html;|' "$f"; done
+	if nginx -t >/dev/null 2>&1; then
+		systemctl reload nginx
+		for f in $files; do rm -f "$f.xui-bak"; done
+	else
+		for f in $files; do mv -f "$f.xui-bak" "$f"; done
+		rm -f /etc/nginx/snippets/site-extras.conf
+		echo "nginx check failed with robots/sitemap/404 rules, they were rolled back, site files are in place"
+		nginx -t
+	fi
+}
+
 cmd_site() {
-	local n="${1:-$(( RANDOM % 50 + 1 ))}" url tmp
-	[[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 50 )) || { echo "usage: xui-tools site [1-50]"; exit 1; }
-	url=$(printf "https://raw.githubusercontent.com/mozaroc/3x-ui-pro/main/assets/fake-sites/site-%02d/index.html" "$n")
-	tmp=$(mktemp)
-	curl -fsSL "$url" -o "$tmp" || { echo "download failed: $url"; rm -f "$tmp"; exit 1; }
+	local a="$1" list src tmp stage name pd ts
+	if [[ "$a" == undo ]]; then
+		[[ -d /var/www/html.prev ]] || { echo "nothing to undo"; exit 1; }
+		rm -rf /var/www/html && mv /var/www/html.prev /var/www/html
+		echo "previous site restored"
+		return
+	fi
+	tmp=$(mktemp -d)
+	if [[ -d "$a" ]]; then
+		src="$a"
+	elif [[ -f "$a" && "$a" == *.zip ]]; then
+		command -v unzip >/dev/null || apt-get install -y -q unzip >/dev/null
+		unzip -q "$a" -d "$tmp/zip" || { echo "unzip failed"; rm -rf "$tmp"; exit 1; }
+		src="$tmp/zip"
+		[[ ! -f "$src/index.html" && $(ls -A "$src" | wc -l) -eq 1 ]] && src="$src/$(ls -A "$src")"
+	else
+		list=$(site_templates)
+		[[ "$a" == list ]] && { echo "$list" | column; rm -rf "$tmp"; return; }
+		[[ -z "$a" ]] && a=$(echo "$list" | shuf -n1)
+		grep -qxF -- "$a" <<< "$list" || { echo "usage: xui-tools site [template|list|undo|/path/dir|/path/site.zip]"; rm -rf "$tmp"; exit 1; }
+		src="$FAKE_SRC/$a"
+	fi
+	[[ -f "$src/index.html" ]] || { echo "no index.html in $src"; rm -rf "$tmp"; exit 1; }
+	pd=$(panel_domain)
+	name=$(echo "${pd:-example.com}" | awk -F. '{n=(NF>=2)?$(NF-1):$1; print toupper(substr(n,1,1)) substr(n,2)}')
+	ts=$(( $(date +%s) - (RANDOM % 330 + 30) * 86400 - RANDOM ))
+	stage="$tmp/site"
+	cp -a "$src/." "$stage"
+	site_extras "$stage" "$name" "$ts"
+	[[ -f /var/www/html/t.bin ]] && cp -a /var/www/html/t.bin "$stage/"
+	find "$stage" -exec touch -h -d "@$ts" {} +
+	chown -R www-data:www-data "$stage"
+	find "$stage" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
 	rm -rf /var/www/html.prev
-	cp -a /var/www/html /var/www/html.prev
-	find /var/www/html -mindepth 1 ! -name t.bin -delete
-	install -m 644 -o www-data -g www-data "$tmp" /var/www/html/index.html
-	rm -f "$tmp"
-	echo "fake site: site-$(printf %02d "$n")"
-	echo "undo: rm -rf /var/www/html && mv /var/www/html.prev /var/www/html"
+	[[ -d /var/www/html ]] && mv /var/www/html /var/www/html.prev
+	mv "$stage" /var/www/html
+	rm -rf "$tmp"
+	site_nginx
+	echo "fake site: ${a:-$src}, title $name, files dated $(date -u -d "@$ts" +%F)"
+	echo "undo: xui-tools site undo"
 }
 
 cmd_subpage() {
@@ -561,7 +677,7 @@ case "$1" in
 		echo "  clients        all clients: online now or not, last online, traffic, known IPs (from panel DB)"
 		echo "  history        every client+IP ever seen: first and last time (needs snapshot in cron)"
 		echo "  snapshot       save who is online now into $SEEN"
-		echo "                 cron: (sudo crontab -l; echo '* * * * * /usr/local/bin/xui-tools snapshot') | sudo crontab -"
+		echo "                 cron: (sudo crontab -l | grep -v xui-tools.snapshot; echo '* * * * * /usr/local/bin/xui-tools snapshot') | sudo crontab -"
 		echo "  conns          open connections on :443 per IP"
 		echo "  top            live download/upload speed per client now (2s sample)"
 		echo "  traffic        all-time up/down per client plus a total (from panel DB)"
@@ -571,7 +687,7 @@ case "$1" in
 		echo "  unban <ip>     remove that ufw block"
 		echo "  autoban [on|off|test]  fail2ban: ban IPs with many 404/444 (scanners), VPN paths and Cloudflare ignored"
 		echo "  cert [force]   renew certificates now (stops nginx briefly); 'force' reissues even if not due"
-		echo "  site [1-50]    replace fake cover site, random if no number, previous kept in /var/www/html.prev"
+		echo "  site [name|list|undo|dir|zip]  new fake cover site: random template, robots, sitemap, favicon, 404, old file dates"
 		echo "  subpage [0|1]  reinstall web sub page (0 modern, 1 classical) with paths from panel and nginx"
 		echo "  alias add|remove <domain>  extra name for the panel site and subscription, e.g. a subdomain pointing to a relay"
 		echo "  relay add|remove <ip>  copy every host (REALITY, ws, gRPC, xhttp, hysteria) with a relay server IP as address (-relay links)"
