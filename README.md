@@ -46,6 +46,7 @@ bash <(wget -qO- https://github.com/NikoMalik/x-ui-pro/raw/master/x-ui-pro.sh) -
 | `-websub` | `0` modern sub page, `1` classic |
 | `-clash` | `0` ru-bundle, `1` skrepysh, `2` full proxy except RU, `3` re-filter ECH, `no` skip Clash template |
 | `-hysteria` | `y` default, add Hysteria2 inbound on UDP 443, `n` skip it |
+| `-xui_version` | 3x-ui release, default `v3.13.5` (tested with this installer), `latest` for the newest |
 | `-auto_domain` | `y` use `IP.cdn-one.org` domains |
 | `-uninstall` | `yes` remove everything |
 
@@ -117,6 +118,12 @@ xui-tools alias add m.example.com
 ```
 It issues a cert for the name (the relay forwards port 80 to the main server for that), adds the name to the stream map and as a copy of the panel vhost. Users of that region open `https://m.example.com/` and use `https://m.example.com/<subPath>/<subId>` as subscription. `xui-tools alias remove m.example.com` undoes it
 
+Relay through Cloudflare (off by default): the relay reaches the main server through Cloudflare instead of its IP, step by step in [RELAY-CLOUDFLARE.md](RELAY-CLOUDFLARE.md) (in Russian)
+
+### NixOS
+
+Main server and relay as NixOS configs, installed on any VPS with nixos-anywhere, step by step in [nixos/README.md](nixos/README.md) (in Russian)
+
 ### Server tools
 
 ```
@@ -143,6 +150,7 @@ xui-tools
 | `autoban [on\|off\|test]` | fail2ban bans IPs with 30+ 404/444 in 10 min for 1 day, VPN, subscription and panel paths plus Cloudflare ranges are ignored |
 | `why <domain> [email]` | why a site does not open through the VPN |
 | `relay add\|remove <ip>` | add `-relay` copies of every host with a relay server IP as address, for a forwarding server in the users country |
+| `relay tunnel add\|remove <name>` | client for a relay that reaches this server through Cloudflare, prints the command for the relay |
 | `cfip add\|remove <ip>` | add `-cfip` copies of the panel domain TLS hosts with a Cloudflare IP as address |
 | `diag` | snapshot when the VPN breaks, ports, nginx workers, TLS checks |
 

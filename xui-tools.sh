@@ -1,10 +1,10 @@
 #!/bin/bash
 [[ $EUID -ne 0 ]] && exec sudo "$0" "$@"
 
-XUIDB="/etc/x-ui/x-ui.db"
-XCONF="/usr/local/x-ui/bin/config.json"
+XUIDB="${XUIDB:-/etc/x-ui/x-ui.db}"
+XCONF="${XCONF:-/usr/local/x-ui/bin/config.json}"
 AGH_YAML="/opt/AdGuardHome/AdGuardHome.yaml"
-XRAY=$(ls /usr/local/x-ui/bin/xray-linux-* 2>/dev/null | head -1)
+XRAY="${XRAY:-$(ls /usr/local/x-ui/bin/xray-linux-* 2>/dev/null | head -1)}"
 SEEN="/var/lib/xui-tools/seen.tsv"
 
 panel_tz() {
@@ -151,6 +151,8 @@ cmd_backup() {
 		/etc/x-ui/x-ui.db \
 		/etc/nginx \
 		/etc/letsencrypt \
+		/var/lib/acme \
+		/var/lib/xui-pro \
 		/opt/AdGuardHome/AdGuardHome.yaml \
 		/var/lib/xui-tools/seen.tsv \
 		/usr/local/bin/xui-tools 2>/dev/null
@@ -257,7 +259,7 @@ db_setting() {
 }
 
 panel_domain() {
-	db_setting webCertFile | sed -n 's|^root/cert/\([^/]*\)/.*|\1|p; s|^etc/letsencrypt/live/\([^/]*\)/.*|\1|p' | head -1
+	db_setting webCertFile | sed -n 's|^root/cert/\([^/]*\)/.*|\1|p; s|^etc/letsencrypt/live/\([^/]*\)/.*|\1|p; s|^var/lib/acme/\([^/]*\)/.*|\1|p' | head -1
 }
 
 FAKE_SRC=/var/lib/xui-tools/randomfakehtml-master
@@ -324,6 +326,7 @@ EOF
 
 site_nginx() {
 	local inc=/etc/nginx/snippets/includes.conf f files
+	[[ -d /etc/nginx/snippets ]] || return 0
 	files=$(grep -l '=404 /404;' /etc/nginx/sites-available/* 2>/dev/null)
 	[[ -f "$inc" ]] && ! grep -q 'site-extras' "$inc" && files="$files $inc"
 	for f in $files; do cp -a "$f" "$f.xui-bak"; done
@@ -378,7 +381,7 @@ cmd_site() {
 	site_extras "$stage" "$name" "$ts"
 	[[ -f /var/www/html/t.bin ]] && cp -a /var/www/html/t.bin "$stage/"
 	find "$stage" -exec touch -h -d "@$ts" {} +
-	chown -R www-data:www-data "$stage"
+	id www-data >/dev/null 2>&1 && chown -R www-data:www-data "$stage"
 	find "$stage" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
 	rm -rf /var/www/html.prev
 	[[ -d /var/www/html ]] && mv /var/www/html /var/www/html.prev
@@ -496,9 +499,68 @@ hosts_show() {
 	sqlite3 -header -column "$XUIDB" "SELECT h.id, i.remark AS inbound, h.remark, h.address, h.port, h.security, h.sni FROM hosts h JOIN inbounds i ON i.id = h.inbound_id ORDER BY h.inbound_id, h.id;" 2>/dev/null
 }
 
+relay_tunnel() {
+	local act="$1" name="$2" email ib path dom tpl bk uuid now
+	[[ ( "$act" == add || "$act" == remove ) && "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "usage: xui-tools relay tunnel add|remove <name>"; exit 1; }
+	email="relay-$name"
+	ib=$(sqlite3 "$XUIDB" "SELECT id FROM inbounds WHERE json_extract(stream_settings, '\$.network') = 'xhttp' ORDER BY id LIMIT 1;")
+	[[ -n "$ib" ]] || { echo "no xhttp inbound in $XUIDB"; exit 1; }
+	path=$(sqlite3 "$XUIDB" "SELECT json_extract(stream_settings, '\$.xhttpSettings.path') FROM inbounds WHERE id = $ib;")
+	dom=$(panel_domain)
+	tpl=$(sqlite3 "$XUIDB" "SELECT value FROM settings WHERE key = 'xrayTemplateConfig';")
+	[[ -n "$tpl" ]] || tpl=$(jq 'del(.inbounds[] | select((.tag // "") | startswith("inbound-")))' "$XCONF" 2>/dev/null)
+	jq -e '.outbounds and .routing.rules' <<< "$tpl" >/dev/null 2>&1 || { echo "cannot read xray template from $XUIDB or $XCONF, start x-ui once and retry"; exit 1; }
+	bk="${XUIDB}.bak-tunnel-$(date +%F_%H%M%S)"
+	cp -a "$XUIDB" "$bk"
+	systemctl stop x-ui
+	tpl=$(jq --arg e "$email" '.routing.rules |= map(select(.user != [$e]))' <<< "$tpl")
+	sqlite3 "$XUIDB" "DELETE FROM client_inbounds WHERE client_id IN (SELECT id FROM clients WHERE email = '$email');
+		DELETE FROM clients WHERE email = '$email';
+		DELETE FROM client_traffics WHERE email = '$email';
+		UPDATE inbounds SET settings = json_set(settings, '\$.clients', (SELECT json_group_array(json(value)) FROM json_each(settings, '\$.clients')
+			WHERE json_extract(value, '\$.email') IS NOT '$email')) WHERE id = $ib;" 2>/dev/null
+	if [[ "$act" == add ]]; then
+		uuid=$("$XRAY" uuid)
+		now=$(( $(date +%s) * 1000 ))
+		tpl=$(jq --arg e "$email" '
+			(if any(.outbounds[]; .tag == "relay-loop") then . else .outbounds += [{"tag": "relay-loop", "protocol": "freedom",
+				"settings": {"finalRules": [{"action": "allow", "ip": ["127.0.0.1"]}, {"action": "block"}]}}] end)
+			| .routing.rules |= (map(select(.inboundTag == ["api"])) + [{"type": "field", "user": [$e], "ip": ["127.0.0.1"], "port": "80,443", "outboundTag": "relay-loop"}]
+				+ map(select(.inboundTag != ["api"])))' <<< "$tpl")
+		sqlite3 "$XUIDB" "UPDATE inbounds SET settings = json_insert(settings, '\$.clients[#]', json_object('id', '$uuid', 'flow', '', 'email', '$email',
+				'limitIp', 0, 'totalGB', 0, 'expiryTime', 0, 'enable', json('true'), 'tgId', 0, 'subId', lower(hex(randomblob(8))), 'reset', 0,
+				'comment', 'cloudflare tunnel from relay', 'created_at', $now, 'updated_at', $now)) WHERE id = $ib;
+			INSERT INTO client_traffics (inbound_id, enable, email, up, down, expiry_time, total, reset) VALUES ($ib, 1, '$email', 0, 0, 0, 0, 0);"
+		if [[ -n "$(sqlite3 "$XUIDB" "SELECT name FROM sqlite_master WHERE name = 'client_inbounds';")" ]]; then
+			sqlite3 "$XUIDB" "INSERT INTO clients (email, sub_id, uuid, flow, limit_ip, total_gb, expiry_time, enable, tg_id, comment, reset, created_at, updated_at)
+				SELECT json_extract(value, '\$.email'), json_extract(value, '\$.subId'), '$uuid', '', 0, 0, 0, 1, 0, json_extract(value, '\$.comment'), 0, $now, $now
+				FROM inbounds, json_each(inbounds.settings, '\$.clients') WHERE inbounds.id = $ib AND json_extract(value, '\$.email') = '$email';
+				INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) SELECT id, $ib, '', $now FROM clients WHERE email = '$email';"
+		fi
+	else
+		jq -e 'any(.routing.rules[]; .outboundTag == "relay-loop")' <<< "$tpl" >/dev/null || tpl=$(jq '.outbounds |= map(select(.tag != "relay-loop"))' <<< "$tpl")
+	fi
+	sqlite3 "$XUIDB" "DELETE FROM settings WHERE key = 'xrayTemplateConfig'; INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', '$(sed "s/'/''/g" <<< "$tpl")');"
+	systemctl start x-ui
+	echo "backup: $bk"
+	echo "undo: systemctl stop x-ui; cp $bk $XUIDB; systemctl start x-ui"
+	[[ "$act" == remove ]] && { echo "tunnel client $email removed"; return; }
+	is_cf "$dom" || echo "warning: $dom does not resolve to Cloudflare, turn on the orange cloud for it or the relay will connect to this server IP directly"
+	echo "tunnel client $email added to inbound $ib (xhttp $path), it can only reach 127.0.0.1:80 and :443 here"
+	echo "on the relay run:"
+	echo "  sudo bash relay_setup.sh -cf_domain $dom -cf_path $path -cf_uuid $uuid"
+}
+
+is_cf() {
+	local ip
+	ip=$(getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}')
+	[[ "$ip" =~ ^(104\.(1[6-9]|2[0-7])\.|131\.0\.7[2-5]\.|172\.(6[4-9]|7[01])\.|188\.114\.(9[6-9]|10[0-9]|11[01])\.|162\.15[89]\.|141\.101\.|108\.162\.|190\.93\.|197\.234\.|198\.41\.|173\.245\.|103\.(21|22|31)\.) ]]
+}
+
 cmd_relay() {
 	local act="$1" ip="$2" bk sel col cols n is_dom
-	[[ "$act" == add || "$act" == remove ]] || { echo "usage: xui-tools relay add|remove <relay-ip>"; exit 1; }
+	[[ "$act" == tunnel ]] && { relay_tunnel "$2" "$3"; return; }
+	[[ "$act" == add || "$act" == remove ]] || { echo "usage: xui-tools relay add|remove <relay-ip> | relay tunnel add|remove <name>"; exit 1; }
 	[[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "bad IPv4: $ip"; exit 1; }
 	bk="${XUIDB}.bak-relay-$(date +%F_%H%M%S)"
 	cp -a "$XUIDB" "$bk"
@@ -592,7 +654,7 @@ cmd_diag() {
 	local out rd pd since p
 	out="/root/xui-diag-$(date +%F_%H%M%S).txt"
 	pd=$(panel_domain)
-	rd=$(awk '/server_name/{print $2; exit}' $(grep -l 'listen 9443' /etc/nginx/sites-enabled/* 2>/dev/null | head -1) 2>/dev/null | tr -d ';')
+	rd=$(sqlite3 "$XUIDB" "SELECT json_extract(stream_settings, '\$.realitySettings.serverNames[0]') FROM inbounds WHERE json_extract(stream_settings, '\$.security') = 'reality' LIMIT 1;" 2>/dev/null)
 	since=$(date -d '-5 min' '+%Y/%m/%d %H:%M')
 	{
 		echo "== time"; date
@@ -610,7 +672,8 @@ cmd_diag() {
 		echo "== tls 443 with REALITY sni, nginx stream -> xray -> 9443"; tls_probe 127.0.0.1:443 "$rd"
 		echo "== tls 443 with panel sni, nginx stream -> 7443 ($pd)"; tls_probe 127.0.0.1:443 "$pd"
 		echo "== nginx errors since $since"
-		awk -v s="$since" 'substr($0, 1, 16) >= s' /var/log/nginx/error.log \
+		{ if [[ -f /var/log/nginx/error.log ]]; then awk -v s="$since" 'substr($0, 1, 16) >= s' /var/log/nginx/error.log
+			else journalctl -u nginx --since '-5 min' -o cat --no-pager; fi; } \
 			| sed -E 's/^.{20}//; s/\*[0-9]+ //; s/client: [^,]+,//' | cut -c1-110 | sort | uniq -c | sort -rn | head -15
 	} 2>&1 | tee "$out"
 	echo
@@ -626,7 +689,7 @@ cmd_health() {
 	nginx -t 2>&1 | tail -1
 	[[ -n "$XRAY" ]] && "$XRAY" version | head -1
 	echo
-	for d in /etc/letsencrypt/live/*/; do
+	for d in /etc/letsencrypt/live/*/ /var/lib/acme/*/; do
 		[[ -f "${d}fullchain.pem" ]] || continue
 		end=$(openssl x509 -enddate -noout -in "${d}fullchain.pem" | cut -d= -f2)
 		left=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
@@ -691,6 +754,7 @@ case "$1" in
 		echo "  subpage [0|1]  reinstall web sub page (0 modern, 1 classical) with paths from panel and nginx"
 		echo "  alias add|remove <domain>  extra name for the panel site and subscription, e.g. a subdomain pointing to a relay"
 		echo "  relay add|remove <ip>  copy every host (REALITY, ws, gRPC, xhttp, hysteria) with a relay server IP as address (-relay links)"
+		echo "  relay tunnel add|remove <name>  client for a relay that reaches this server through Cloudflare, prints the relay command"
 		echo "  cfip add|remove <ip> [domain]  copy tls hosts of the panel domain with a Cloudflare IP as address (-cfip links)"
 		echo "  why <domain> [email]  why a site does not open: server reach, AdGuard, xray log lines"
 		echo "  diag           snapshot when VPN breaks: ports, nginx workers, TLS checks of 9443/443, recent nginx errors, saved to /root"
