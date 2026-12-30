@@ -557,8 +557,9 @@ if [[ -f $XUIDB ]]; then
         x-ui stop
         output=$(/usr/local/x-ui/bin/xray-linux-amd64 x25519)
 
-        private_key=$(echo "$output" | grep "^PrivateKey:" | awk '{print $2}')
-        public_key=$(echo "$output" | grep "^Password:" | awk '{print $2}')
+        private_key=$(echo "$output" | awk '/^Private/{print $NF; exit}')
+        public_key=$(echo "$output" | awk '/^(Password|Public)/{print $NF; exit}')
+        [[ -n "$private_key" && -n "$public_key" ]] || { msg_err "can not read REALITY keys from xray x25519 output"; echo "$output"; exit 1; }
 
         client_id=$(/usr/local/x-ui/bin/xray-linux-amd64 uuid)
         client_id2=$(/usr/local/x-ui/bin/xray-linux-amd64 uuid)
@@ -629,7 +630,7 @@ if [[ -f $XUIDB ]]; then
       "totalGB": 0,
       "expiryTime": 0,
       "enable": true,
-      "tgId": "",
+      "tgId": 0,
       "subId": "first",
       "reset": 0,
       "created_at": 1756726925000,
@@ -720,7 +721,7 @@ if [[ -f $XUIDB ]]; then
       "totalGB": 0,
       "expiryTime": 0,
       "enable": true,
-      "tgId": "",
+      "tgId": 0,
       "subId": "first",
       "reset": 0,
       "created_at": 1756726925000,
@@ -782,7 +783,7 @@ if [[ -f $XUIDB ]]; then
       "totalGB": 0,
       "expiryTime": 0,
       "enable": true,
-      "tgId": "",
+      "tgId": 0,
       "subId": "first",
       "reset": 0,
 	  "created_at": 1756726925000,
@@ -922,7 +923,7 @@ if [[ ${HYSTERIA} == *"y"* ]]; then
       "totalGB": 0,
       "expiryTime": 0,
       "enable": true,
-      "tgId": "",
+      "tgId": 0,
       "subId": "first",
       "reset": 0,
       "created_at": 1756726925000,
