@@ -9,7 +9,7 @@ echo;msg_inf '           ___    _   _   _  '	;
 msg_inf		 ' \/ __ | |  | __ |_) |_) / \ '	;
 msg_inf		 ' /\    |_| _|_   |   | \ \_/ '	; echo
 ##################################Variables#############################################################
-XUIDB="/etc/x-ui/x-ui.db";domain="";UNINSTALL="x";INSTALL="n";PNLNUM=1;CFALLOW="n";CLASH=0;CUSTOMWEBSUB=0;HYSTERIA="y";XUI_VERSION="v3.13.5"
+XUIDB="/etc/x-ui/x-ui.db";domain="";UNINSTALL="x";INSTALL="n";PNLNUM=1;CFALLOW="n";CLASH=0;CUSTOMWEBSUB=0;HYSTERIA="y";XUI_VERSION="v3.13.5";XRAY_VERSION=""
 Pak=$(type apt &>/dev/null && echo "apt" || echo "yum")
 systemctl stop x-ui
 rm -rf /etc/systemd/system/x-ui.service
@@ -85,6 +85,7 @@ while [ "$#" -gt 0 ]; do
     -clash) CLASH="$2"; shift 2;;
     -hysteria) HYSTERIA="$2"; shift 2;;
     -xui_version) XUI_VERSION="$2"; shift 2;;
+    -xray_version) XRAY_VERSION="$2"; shift 2;;
     -uninstall) UNINSTALL="$2"; shift 2;;
     *) shift 1;;
   esac
@@ -662,8 +663,8 @@ if [[ -f $XUIDB ]]; then
       "$reality_domain"
     ],
     "privateKey": "${private_key}",
-    "minClient": "",
-    "maxClient": "",
+    "minClientVer": "",
+    "maxClientVer": "",
     "maxTimediff": 0,
     "shortIds": [
       "${shor[0]}",
@@ -1126,6 +1127,25 @@ if systemctl is-active --quiet x-ui; then
 	x-ui restart
 else
     if [[ "$XUI_VERSION" == latest ]]; then install_panel; else install_panel "$XUI_VERSION"; fi
+	if [[ -n "$XRAY_VERSION" ]]; then
+		case "$(arch)" in
+			amd64) xray_zip=Xray-linux-64.zip ;;
+			arm64) xray_zip=Xray-linux-arm64-v8a.zip ;;
+			*) xray_zip="" ;;
+		esac
+		xray_tmp=$(mktemp -d)
+		command -v unzip >/dev/null || apt-get install -y -q unzip >/dev/null
+		if [[ -n "$xray_zip" ]] \
+			&& curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/${xray_zip}" -o "$xray_tmp/x.zip" \
+			&& unzip -qo "$xray_tmp/x.zip" xray -d "$xray_tmp"; then
+			systemctl stop x-ui
+			install -m 755 "$xray_tmp/xray" "/usr/local/x-ui/bin/xray-linux-$(arch)"
+			msg_inf "xray replaced with ${XRAY_VERSION}"
+		else
+			msg_err "xray ${XRAY_VERSION} download failed, keeping the xray bundled with 3x-ui"
+		fi
+		rm -rf "$xray_tmp"
+	fi
 	UPDATE_XUIDB
 	if ! systemctl is-enabled --quiet x-ui; then
 		systemctl daemon-reload && systemctl enable x-ui.service

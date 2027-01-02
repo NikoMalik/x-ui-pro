@@ -47,6 +47,7 @@ bash <(wget -qO- https://github.com/NikoMalik/x-ui-pro/raw/master/x-ui-pro.sh) -
 | `-clash` | `0` ru-bundle, `1` skrepysh, `2` full proxy except RU, `3` re-filter ECH, `no` skip Clash template |
 | `-hysteria` | `y` default, add Hysteria2 inbound on UDP 443, `n` skip it |
 | `-xui_version` | 3x-ui release, default `v3.13.5` (tested with this installer), `latest` for the newest |
+| `-xray_version` | replace the xray bundled with 3x-ui, e.g. `v26.6.27` for sing-box clients: xray 26.9.8 and newer rejects REALITY from stock sing-box (`reality verification failed`), see [sing-box#4520](https://github.com/SagerNet/sing-box/issues/4520) |
 | `-auto_domain` | `y` use `IP.cdn-one.org` domains |
 | `-uninstall` | `yes` remove everything |
 

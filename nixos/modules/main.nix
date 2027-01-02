@@ -5,6 +5,9 @@ let
   xui = pkgs.callPackage ../pkgs/3x-ui.nix { };
   sub2singbox = pkgs.callPackage ../pkgs/sub2sing-box.nix { };
   xuiTools = pkgs.callPackage ../pkgs/xui-tools.nix { };
+  xrayBin =
+    if cfg.singboxCompat then "${pkgs.callPackage ../pkgs/xray-singbox-compat.nix { }}/bin/xray"
+    else "${xui}/share/x-ui/bin/xray-linux-amd64";
   panelNames = [ cfg.domain ] ++ cfg.extraNames;
   siteConf = name: builtins.replaceStrings [ "@DOMAIN@" ] [ name ] (builtins.readFile ../nginx/site.conf);
   vhost = name: port: proxyProtocol: extra: {
@@ -58,6 +61,11 @@ in
       type = lib.types.enum [ 0 1 ];
       default = 0;
       description = "Web sub page, 0 modern, 1 classic";
+    };
+    singboxCompat = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Use xray 26.6.27 instead of the one bundled with 3x-ui, newer xray rejects REALITY from sing-box clients";
     };
     timeLocation = lib.mkOption {
       type = lib.types.str;
@@ -177,7 +185,7 @@ in
         XUI_LOG_FOLDER = "/var/log/x-ui";
       };
       preStart = ''
-        install -m 755 ${xui}/share/x-ui/bin/xray-linux-amd64 /usr/local/x-ui/bin/xray-linux-amd64
+        install -m 755 ${xrayBin} /usr/local/x-ui/bin/xray-linux-amd64
         for f in geoip.dat geosite.dat; do
           [ -e /usr/local/x-ui/bin/$f ] || install -m 644 ${xui}/share/x-ui/bin/$f /usr/local/x-ui/bin/$f
         done

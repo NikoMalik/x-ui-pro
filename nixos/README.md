@@ -87,6 +87,8 @@ services.xui-pro = {
 ```
 Твой публичный ключ: `cat ~/.ssh/id_ed25519.pub`.
 
+Если у пользователей sing-box (sing-box, Hiddify, Karing) и REALITY пишет `reality verification failed`, добавь `singboxCompat = true;`: панель будет работать с xray 26.6.27, а не с версией из релиза 3x-ui. В xray 26.9.8 и новее REALITY не принимает подключения от обычного sing-box.
+
 Остальные опции: `clash` (`"0"`-`"3"` или `"no"`), `websub` (`0` или `1`), `acmeEmail`, `extraNames` (ещё имена для сайта и подписки, например поддомен на relay).
 
 ### 3. Узнать имя диска

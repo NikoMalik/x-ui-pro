@@ -153,8 +153,8 @@ emoji_flag=$(LC_ALL=C.UTF-8 curl -s --max-time 10 https://ipwho.is/ | jq -r '.fl
       "$reality_domain"
     ],
     "privateKey": "${private_key}",
-    "minClient": "",
-    "maxClient": "",
+    "minClientVer": "",
+    "maxClientVer": "",
     "maxTimediff": 0,
     "shortIds": [
       "${shor[0]}",
