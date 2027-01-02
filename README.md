@@ -121,6 +121,42 @@ It issues a cert for the name (the relay forwards port 80 to the main server for
 
 Relay through Cloudflare (off by default): the relay reaches the main server through Cloudflare instead of its IP, step by step in [RELAY-CLOUDFLARE.md](RELAY-CLOUDFLARE.md) (in Russian)
 
+Country sites through the relay (off by default): some local apps report the foreign IP they see and it gets blocked, even the relay -> main link. This sends traffic to sites and IPs of chosen countries back out through the relay, so they see the relay IP. Clients do not change
+
+On the relay:
+```
+wget -qO patch_geoexit.sh https://raw.githubusercontent.com/NikoMalik/x-ui-pro/master/patch_geoexit.sh
+sudo bash patch_geoexit.sh relay -main_ip MAIN_SERVER_IP
+```
+It starts `xray-exit` on port 8443 (`-port`, REALITY with `-sni ya.ru`), opens it in ufw only for the main server IP and prints the command for the main server:
+```
+sudo bash patch_geoexit.sh main -relay_ip RELAY_IP -port 8443 -uuid ... -pbk ... -sid ... -sni ya.ru -countries ru -name ru
+```
+One relay per country: run it again with the Turkish relay and `-countries tr -name tr`, each `-name` is its own exit, the same `-name` replaces the old one
+
+For each country it adds `geoip:<cc>`, `domain:<cc>`, `geosite:category-<cc>` / `category-gov-<cc>` when the geosite file has them (ru also gets `.su` and `.рф`) and a built in list of big local sites on foreign TLDs (ru: vk, yandex, ..., tr: trendyol, hepsiburada, sahibinden, ..., ua: ukr.net, meest). For ru and ir it also downloads a ready geosite: ru from [runetfreedom/russia-v2ray-rules-dat](https://github.com/runetfreedom/russia-v2ray-rules-dat) (about 100 MB, `ru-available-only-inside`, `category-gov-ru`, `category-bank-ru`, `category-retail-ru`, `category-ecommerce-ru`), ir from [Chocolate4U/Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules) (`ir`, `category-gov-ir`, `category-bank-ir`, `category-payment-ir`). `-nodat` skips the downloads. If a download fails, its categories are skipped until `list update`. I found no such ready lists for tr and ua. It sets routing `domainStrategy` to `IPIfNonMatch`, so domains on foreign TLDs hosted in that country also match. Undo with `main -remove -name ru` and `relay -remove`. It does not hide that the app runs under a VPN, for that exclude the app in the client
+
+More domains and IPs, all on the main server, xray checks everything before it is applied and a bad entry changes nothing:
+```
+sudo bash patch_geoexit.sh list -name ru add example.com 203.0.113.0/24
+sudo bash patch_geoexit.sh list -name ru del example.com
+sudo bash patch_geoexit.sh list -name ru url add https://example.com/domains.txt
+sudo bash patch_geoexit.sh list -name ru dat add site my /root/my-geosite.dat
+sudo bash patch_geoexit.sh list -name ru add ext:my:some-category
+sudo bash patch_geoexit.sh list -name ru rtf
+sudo bash patch_geoexit.sh list -name ru show
+```
+- `add` takes a domain (with subdomains), an IP or CIDR, or xray syntax like `full:`, `regexp:`, `geosite:`, `geoip:`
+- `url add` takes a text list, one domain or IP per line, `#` comments and hosts file lines `0.0.0.0 domain` are ok
+- `dat add site|ip NAME PATH|URL` plugs in your own geosite or geoip file, then use its categories as `ext:NAME:category`
+- `rtf` adds the runetfreedom geosite to an exit that was made with `-nodat` or without ru
+- `update` downloads url lists and dat files again, add it to cron to keep them fresh, the script prints the line after `url add`, `dat add` or `rtf`:
+  ```
+  (crontab -l; echo '30 4 * * * bash /root/patch_geoexit.sh list -name ru update >/dev/null 2>&1') | crontab -
+  ```
+
+Your files live in `/etc/x-ui/geoexit/`, `<name>.list` can be edited by hand, then run `list -name ru apply`. x-ui restarts only when the rules change
+
 ### NixOS
 
 Main server and relay as NixOS configs, installed on any VPS with nixos-anywhere, step by step in [nixos/README.md](nixos/README.md) (in Russian)

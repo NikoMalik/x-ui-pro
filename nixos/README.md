@@ -195,6 +195,21 @@ services.xui-relay = {
 
 На основном сервере, как и раньше: `xui-tools relay add RELAY_IP`.
 
+### Сайты стран через relay
+
+То же, что `patch_geoexit.sh relay` на Ubuntu (описание в основном README, раздел «Country sites through the relay»). В `hosts/relay.nix`:
+```nix
+services.xui-relay.geoExit = {
+  enable = true;
+  mainIp = "IP_ОСНОВНОГО_СЕРВЕРА";
+};
+```
+Ещё есть `port` (по умолчанию 8443) и `sni` (по умолчанию `ya.ru`). Порт открывается только для `mainIp`. Ключи создаются на relay при первом запуске и лежат в `/var/lib/xray-exit`. Команда для основного сервера:
+```
+sudo cat /var/lib/xray-exit/main-command
+```
+Подставь вместо `RELAY_IP` адрес relay и запусти её на основном сервере. На NixOS-основном скрипт запускается так же, через `sudo bash patch_geoexit.sh main ...`, команды `list` тоже работают. Только cron на NixOS по умолчанию нет, поэтому `list -name ru update` запускай руками или включи `services.cron.enable = true;`.
+
 ## Перенос со старого сервера
 
 Конфиг ставит **новую** установку с новыми ключами и путями, пользователям придётся обновить подписку. Перенести старую базу `/etc/x-ui/x-ui.db` с клиентами нельзя простым копированием: пути панели и подписки в nginx берутся из первого запуска и не совпадут со старой базой.

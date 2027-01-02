@@ -3,6 +3,24 @@
 let
   cfg = config.services.xui-relay;
   cf = cfg.cloudflare;
+  ge = cfg.geoExit;
+  exitConf = pkgs.writeText "xray-exit.json" (builtins.toJSON {
+    log.loglevel = "warning";
+    inbounds = [
+      {
+        listen = "0.0.0.0";
+        port = ge.port;
+        protocol = "vless";
+        settings = { clients = [ { id = "@UUID@"; flow = "xtls-rprx-vision"; } ]; decryption = "none"; };
+        streamSettings = {
+          network = "tcp";
+          security = "reality";
+          realitySettings = { target = "${ge.sni}:443"; serverNames = [ ge.sni ]; privateKey = "@PRIV@"; shortIds = [ "@SID@" ]; };
+        };
+      }
+    ];
+    outbounds = [ { tag = "direct"; protocol = "freedom"; } ];
+  });
   nets = if cfg.udp then "tcp,udp" else "tcp";
   xrayConf = pkgs.writeText "xray-relay.json" (builtins.toJSON {
     log.loglevel = "warning";
@@ -68,6 +86,23 @@ in
         description = "File with the client UUID printed by xui-tools relay tunnel add, kept out of git and the nix store";
       };
     };
+    geoExit = {
+      enable = lib.mkEnableOption "exit for country traffic from the main server, see patch_geoexit.sh";
+      mainIp = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "Main server IP, only it can reach the exit port";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8443;
+      };
+      sni = lib.mkOption {
+        type = lib.types.str;
+        default = "ya.ru";
+        description = "Site REALITY looks like, needs TLS 1.3 and h2";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
@@ -117,6 +152,50 @@ in
         '';
       };
       systemd.services.nginx.serviceConfig.LimitNOFILE = 200000;
+    })
+
+    (lib.mkIf ge.enable {
+      assertions = [
+        {
+          assertion = builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+" ge.mainIp != null;
+          message = "services.xui-relay.geoExit: set mainIp";
+        }
+        {
+          assertion = !(ge.port == 443 || ge.port == 80);
+          message = "services.xui-relay.geoExit: port 80 and 443 are taken by the relay";
+        }
+      ];
+      networking.firewall.extraCommands = "iptables -A nixos-fw -p tcp -s ${ge.mainIp} --dport ${toString ge.port} -j nixos-fw-accept";
+      systemd.services.xray-exit = {
+        description = "xray exit for country traffic from the main server";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          DynamicUser = true;
+          StateDirectory = "xray-exit";
+          StateDirectoryMode = "0700";
+          RuntimeDirectory = "xray-exit";
+          NoNewPrivileges = true;
+          LimitNOFILE = 1048576;
+          ExecStartPre = pkgs.writeShellScript "xray-exit-conf" ''
+            set -e
+            cd "$STATE_DIRECTORY"
+            [ -s uuid ] || ${pkgs.xray}/bin/xray uuid > uuid
+            [ -s private ] || ${pkgs.xray}/bin/xray x25519 | ${pkgs.gawk}/bin/awk '/^Private/{print $NF; exit}' > private
+            [ -s sid ] || ${pkgs.openssl}/bin/openssl rand -hex 8 > sid
+            uuid=$(cat uuid); priv=$(cat private); sid=$(cat sid)
+            pbk=$(${pkgs.xray}/bin/xray x25519 -i "$priv" | ${pkgs.gawk}/bin/awk '/^(Password|Public)/{print $NF; exit}')
+            ${pkgs.gnused}/bin/sed "s/@UUID@/$uuid/; s/@PRIV@/$priv/; s/@SID@/$sid/" ${exitConf} > "$RUNTIME_DIRECTORY/config.json"
+            ${pkgs.xray}/bin/xray run -test -c "$RUNTIME_DIRECTORY/config.json"
+            echo "sudo bash patch_geoexit.sh main -relay_ip RELAY_IP -port ${toString ge.port} -uuid $uuid -pbk $pbk -sid $sid -sni ${ge.sni} -countries ru -name ru" > main-command
+            chmod 600 main-command
+          '';
+          ExecStart = "${pkgs.xray}/bin/xray run -c /run/xray-exit/config.json";
+          Restart = "on-failure";
+          RestartSec = "3s";
+        };
+      };
     })
 
     (lib.mkIf cf.enable {

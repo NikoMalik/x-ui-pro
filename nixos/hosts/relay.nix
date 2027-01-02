@@ -25,6 +25,10 @@
       domain = "panel.example.com";
       path = "/AbCdEf1234";
     };
+    geoExit = {
+      enable = false;
+      mainIp = "203.0.113.10";
+    };
   };
 
   system.stateVersion = "26.11";
