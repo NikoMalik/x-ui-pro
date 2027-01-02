@@ -10,6 +10,7 @@ XRAY="${XRAY:-/usr/local/x-ui/bin/xray-linux-$( [[ "$(uname -m)" == aarch64 ]] &
 ASSETS="${XRAY_LOCATION_ASSET:-$(dirname "$XRAY")}"
 EXIT_CONF=/usr/local/etc/xray-exit.json
 GEODIR="${GEODIR:-/etc/x-ui/geoexit}"
+PROBE_URL="${PROBE_URL:-https://www.gstatic.com/generate_204}"
 
 mode="$1"; shift
 remove=""; main_ip=""; relay_ip=""; port=8443; sni="ya.ru"; uuid=""; pbk=""; sid=""; countries="ru"; name=""; nodat=""; xray_version="v26.12.22"; args=()
@@ -262,6 +263,29 @@ set_rules() {
 	catchall_last
 }
 
+sync_all() {
+	local t all=()
+	for t in $(jq -r '.outbounds[].tag // empty' <<< "$tpl"); do
+		[[ "$(cat "$GEODIR/$t.countries" 2>/dev/null)" == all ]] && all+=("$t")
+	done
+	tpl=$(jq --argjson a "$(printf '%s\n' "${all[@]}" | jq -R 'select(. != "")' | jq -s .)" --arg probe "$PROBE_URL" '
+		.routing.rules |= map(select(.ruleTag != "geoexit-all"))
+		| .routing.balancers = ((.routing.balancers // []) | map(select(.tag != "geoexit-all")))
+		| if ($a | length) > 0 then
+			.routing.rules += [{"type": "field", "network": "tcp,udp", "balancerTag": "geoexit-all", "ruleTag": "geoexit-all"}]
+			| .routing.balancers += [{"tag": "geoexit-all", "selector": $a, "strategy": {"type": "leastPing"}}
+				+ (if any(.outbounds[]; .tag == "direct") then {"fallbackTag": "direct"} else {} end)]
+		else . end
+		| if (.routing.balancers | length) == 0 then del(.routing.balancers) else . end
+		| (((.burstObservatory.subjectSelector // []) | map(select(startswith("geo-exit-") | not))) + $a) as $sel
+		| if ($sel | length) == 0 then del(.burstObservatory)
+		else .burstObservatory.subjectSelector = $sel
+			| .burstObservatory.pingConfig //= {"destination": $probe, "connectivity": "", "interval": "30s", "sampling": 2, "timeout": "5s"}
+		end' <<< "$tpl")
+	catchall_last
+	all_exits=("${all[@]}")
+}
+
 catchall_last() {
 	tpl=$(jq '.routing.rules |= (map(select(.ruleTag != "geoexit-all")) + map(select(.ruleTag == "geoexit-all")))' <<< "$tpl")
 }
@@ -300,22 +324,19 @@ main_prep() {
 }
 
 main_exit() {
-	local tpl tag rules_d=() rules_i=() cc e
+	local tpl tag rules_d=() rules_i=() cc all_exits=()
 	main_prep
 	read_tpl
 	if [[ -n "$remove" ]]; then
 		tpl=$(jq --arg t "$tag" '.outbounds |= map(select(.tag != $t)) | .routing.rules |= map(select(.outboundTag != $t))' <<< "$tpl")
-		write_tpl
 		rm -f "$GEODIR/$tag".* "$GEODIR/cache/$tag-"* "$GEODIR/dat/$tag-"* "$ASSETS/$tag-"*.dat
+		sync_all
+		write_tpl
 		msg_ok "$tag removed"
 		return
 	fi
 	is_ip "$relay_ip" && [[ "$port" =~ ^[0-9]+$ && -n "$uuid" && -n "$pbk" && -n "$sid" && -n "$sni" ]] || usage
 	[[ "$countries" == all || "$countries" =~ ^[a-z]{2}(,[a-z]{2})*$ ]] || { msg_err "bad -countries, use two letter codes like ru,tr,ua or all"; exit 1; }
-	if [[ "$countries" == all ]]; then
-		e=$(jq -r --arg t "$tag" '[.routing.rules[] | select(.ruleTag == "geoexit-all" and .outboundTag != $t) | .outboundTag] | first // empty' <<< "$tpl")
-		[[ -z "$e" ]] || { msg_err "$e already takes all traffic, remove it first: main -remove -name ${e#geo-exit-}"; exit 1; }
-	fi
 	echo "$countries" > "$GEODIR/$tag.countries"
 	touch "$GEODIR/$tag.list" "$GEODIR/$tag.dats"
 	if [[ "$countries" != all ]]; then
@@ -329,10 +350,11 @@ main_exit() {
 			"streamSettings": {"network": "tcp", "security": "reality",
 				"realitySettings": {"serverName": $sni, "fingerprint": "chrome", "publicKey": $pbk, "shortId": $sid}}}])' <<< "$tpl")
 	if [[ "$countries" == all ]]; then
-		tpl=$(jq --arg t "$tag" '.routing.rules |= (map(select(.outboundTag != $t)) + [{"type": "field", "network": "tcp,udp", "outboundTag": $t, "ruleTag": "geoexit-all"}])' <<< "$tpl")
-		catchall_last
+		tpl=$(jq --arg t "$tag" '.routing.rules |= map(select(.outboundTag != $t))' <<< "$tpl")
+		sync_all
 		write_tpl
-		msg_ok "all other traffic now exits through $relay_ip, country exits still go first"
+		msg_ok "all other traffic now exits through the fastest of: ${all_exits[*]}, country exits still go first"
+		echo "if all of them are down it exits from this server again"
 		return
 	fi
 	set_rules

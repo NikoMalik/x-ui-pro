@@ -161,7 +161,9 @@ Exit server for all other traffic (off by default): sites see the IP of a separa
 ```
 sudo bash patch_geoexit.sh main -relay_ip EXIT_IP -port 8443 -uuid ... -pbk ... -sid ... -sni ya.ru -countries all -name exit
 ```
-Country exits still go first, blocked and private rules too, the rest goes to the exit server. If its IP gets blocked, set up a new VPS and run the same command with the new IP, clients, keys and relays do not change. `main -remove -name exit` sends the traffic back out of the main server. Only one such exit at a time
+Country exits still go first, blocked and private rules too, the rest goes to the exit server. If its IP gets blocked, set up a new VPS and run the same command with the new IP, clients, keys and relays do not change. `main -remove -name exit` sends the traffic back out of the main server
+
+Several exit servers: add more with other names (`-countries all -name exit2`). xray checks each one through `https://www.gstatic.com/generate_204` twice a minute (`PROBE_URL=... sudo bash patch_geoexit.sh ...` to change) and sends new connections to the fastest working one. When all of them are down the traffic exits from the main server again, so users keep working. A dead exit is noticed in about 1-2 minutes, open connections do not move
 
 ### NixOS
 

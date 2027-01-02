@@ -177,6 +177,7 @@ in
           StateDirectoryMode = "0700";
           RuntimeDirectory = "xray-exit";
           NoNewPrivileges = true;
+          PrivateDevices = true;
           LimitNOFILE = 1048576;
           ExecStartPre = pkgs.writeShellScript "xray-exit-conf" ''
             set -e
@@ -212,6 +213,7 @@ in
           AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
           CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
           NoNewPrivileges = true;
+          PrivateDevices = true;
           LimitNOFILE = 1048576;
           ExecStartPre = pkgs.writeShellScript "xray-relay-conf" ''
             uuid=$(${pkgs.coreutils}/bin/tr -d '[:space:]' < "$CREDENTIALS_DIRECTORY/uuid")
