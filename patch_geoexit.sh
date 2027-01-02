@@ -33,7 +33,7 @@ done
 
 usage() {
 	echo "on the relay:  sudo bash $0 relay -main_ip MAIN_IP [-port 8443] [-sni ya.ru]"
-	echo "on the main:   sudo bash $0 main -relay_ip RELAY_IP -port P -uuid U -pbk K -sid S -sni ya.ru [-countries ru,tr,ua] [-name ru] [-nodat]"
+	echo "on the main:   sudo bash $0 main -relay_ip RELAY_IP -port P -uuid U -pbk K -sid S -sni ya.ru [-countries ru,tr,ua|all] [-name ru] [-nodat]"
 	echo "list:          sudo bash $0 list -name ru add|del example.com 1.2.3.0/24 ext:NAME:category ..."
 	echo "               sudo bash $0 list -name ru url add|del https://example.com/domains.txt"
 	echo "               sudo bash $0 list -name ru dat add site|ip NAME /path/file.dat|URL  |  dat del NAME"
@@ -118,11 +118,14 @@ EOF
 	systemctl is-active --quiet xray-exit || { msg_err "xray-exit did not start"; journalctl -u xray-exit -n 20 --no-pager; exit 1; }
 	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
 		ufw allow from "$main_ip" to any port "$port" proto tcp comment xray-exit >/dev/null
+	else
+		msg_inf "ufw is off, port $port is open for everyone, allow it only for $main_ip in the provider firewall"
 	fi
 	msg_ok "xray-exit listens on $port, only $main_ip should use it"
 	ip4=$(curl -s4 --max-time 10 ipv4.icanhazip.com | tr -d '[:space:]')
 	msg_inf "on the main server run:"
 	echo "  sudo bash patch_geoexit.sh main -relay_ip ${ip4:-RELAY_IP} -port $port -uuid $uuid -pbk $pbk -sid $sid -sni $sni -countries ru -name ru"
+	msg_inf "for a server that takes all other traffic use -countries all -name exit instead"
 }
 
 preset() {
@@ -256,6 +259,11 @@ set_rules() {
 		($d | split("\n") | map(select(. != ""))) as $d | ($i | split("\n") | map(select(. != ""))) as $i
 		| .routing.domainStrategy = (if .routing.domainStrategy == "IPOnDemand" then "IPOnDemand" else "IPIfNonMatch" end)
 		| .routing.rules |= (map(select(.outboundTag != $t)) + [{"type": "field", "domain": $d, "outboundTag": $t}, {"type": "field", "ip": $i, "outboundTag": $t}])' <<< "$tpl")
+	catchall_last
+}
+
+catchall_last() {
+	tpl=$(jq '.routing.rules |= (map(select(.ruleTag != "geoexit-all")) + map(select(.ruleTag == "geoexit-all")))' <<< "$tpl")
 }
 
 write_tpl() {
@@ -292,7 +300,7 @@ main_prep() {
 }
 
 main_exit() {
-	local tpl tag rules_d=() rules_i=() cc
+	local tpl tag rules_d=() rules_i=() cc e
 	main_prep
 	read_tpl
 	if [[ -n "$remove" ]]; then
@@ -303,18 +311,30 @@ main_exit() {
 		return
 	fi
 	is_ip "$relay_ip" && [[ "$port" =~ ^[0-9]+$ && -n "$uuid" && -n "$pbk" && -n "$sid" && -n "$sni" ]] || usage
-	[[ "$countries" =~ ^[a-z]{2}(,[a-z]{2})*$ ]] || { msg_err "bad -countries, use two letter codes like ru,tr,ua"; exit 1; }
-	mkdir -p "$GEODIR"
+	[[ "$countries" == all || "$countries" =~ ^[a-z]{2}(,[a-z]{2})*$ ]] || { msg_err "bad -countries, use two letter codes like ru,tr,ua or all"; exit 1; }
+	if [[ "$countries" == all ]]; then
+		e=$(jq -r --arg t "$tag" '[.routing.rules[] | select(.ruleTag == "geoexit-all" and .outboundTag != $t) | .outboundTag] | first // empty' <<< "$tpl")
+		[[ -z "$e" ]] || { msg_err "$e already takes all traffic, remove it first: main -remove -name ${e#geo-exit-}"; exit 1; }
+	fi
 	echo "$countries" > "$GEODIR/$tag.countries"
 	touch "$GEODIR/$tag.list" "$GEODIR/$tag.dats"
-	[[ -n "$nodat" ]] || for cc in ${countries//,/ }; do use_preset_dat "$cc"; done
-	fetch_all
-	build_rules || exit 1
+	if [[ "$countries" != all ]]; then
+		[[ -n "$nodat" ]] || for cc in ${countries//,/ }; do use_preset_dat "$cc"; done
+		fetch_all
+		build_rules || exit 1
+	fi
 	tpl=$(jq --arg t "$tag" --arg ip "$relay_ip" --argjson port "$port" --arg id "$uuid" --arg pbk "$pbk" --arg sid "$sid" --arg sni "$sni" '
 		.outbounds |= (map(select(.tag != $t)) + [{"tag": $t, "protocol": "vless",
 			"settings": {"address": $ip, "port": $port, "id": $id, "encryption": "none", "flow": "xtls-rprx-vision"},
 			"streamSettings": {"network": "tcp", "security": "reality",
 				"realitySettings": {"serverName": $sni, "fingerprint": "chrome", "publicKey": $pbk, "shortId": $sid}}}])' <<< "$tpl")
+	if [[ "$countries" == all ]]; then
+		tpl=$(jq --arg t "$tag" '.routing.rules |= (map(select(.outboundTag != $t)) + [{"type": "field", "network": "tcp,udp", "outboundTag": $t, "ruleTag": "geoexit-all"}])' <<< "$tpl")
+		catchall_last
+		write_tpl
+		msg_ok "all other traffic now exits through $relay_ip, country exits still go first"
+		return
+	fi
 	set_rules
 	write_tpl
 	msg_ok "traffic to ${countries} now exits through $relay_ip"
@@ -327,6 +347,7 @@ list_exit() {
 	local tpl tag rules_d=() rules_i=() act="${args[0]}" sub="${args[1]}" e force=""
 	main_prep
 	[[ -f "$GEODIR/$tag.countries" ]] || { msg_err "no $tag yet, run main first"; exit 1; }
+	[[ "$(cat "$GEODIR/$tag.countries")" != all ]] || { msg_err "$tag takes all traffic, lists are not used there"; exit 1; }
 	for e in list urls dats; do touch "$GEODIR/$tag.$e"; cp "$GEODIR/$tag.$e" "$GEODIR/$tag.$e.old"; done
 	case "$act" in
 		add)

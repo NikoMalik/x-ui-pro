@@ -157,6 +157,12 @@ sudo bash patch_geoexit.sh list -name ru show
 
 Your files live in `/etc/x-ui/geoexit/`, `<name>.list` can be edited by hand, then run `list -name ru apply`. x-ui restarts only when the rules change
 
+Exit server for all other traffic (off by default): sites see the IP of a separate VPS, not the main server, so the main server IP stays known only to relays and does not end up in block lists. Put a cheap VPS next to the main server (same provider or country, +1-5 ms), run on it the same `relay -main_ip MAIN_SERVER_IP`, then on the main server the printed command with `-countries all -name exit`:
+```
+sudo bash patch_geoexit.sh main -relay_ip EXIT_IP -port 8443 -uuid ... -pbk ... -sid ... -sni ya.ru -countries all -name exit
+```
+Country exits still go first, blocked and private rules too, the rest goes to the exit server. If its IP gets blocked, set up a new VPS and run the same command with the new IP, clients, keys and relays do not change. `main -remove -name exit` sends the traffic back out of the main server. Only one such exit at a time
+
 ### NixOS
 
 Main server and relay as NixOS configs, installed on any VPS with nixos-anywhere, step by step in [nixos/README.md](nixos/README.md) (in Russian)

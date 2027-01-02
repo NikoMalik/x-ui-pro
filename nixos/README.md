@@ -208,7 +208,7 @@ services.xui-relay.geoExit = {
 ```
 sudo cat /var/lib/xray-exit/main-command
 ```
-Подставь вместо `RELAY_IP` адрес relay и запусти её на основном сервере. На NixOS-основном скрипт запускается так же, через `sudo bash patch_geoexit.sh main ...`, команды `list` тоже работают. Только cron на NixOS по умолчанию нет, поэтому `list -name ru update` запускай руками или включи `services.cron.enable = true;`.
+Подставь вместо `RELAY_IP` адрес relay и запусти её на основном сервере. Для сервера выхода, через который идёт весь остальной трафик, замени в ней `-countries ru -name ru` на `-countries all -name exit`. На NixOS-основном скрипт запускается так же, через `sudo bash patch_geoexit.sh main ...`, команды `list` тоже работают. Только cron на NixOS по умолчанию нет, поэтому `list -name ru update` запускай руками или включи `services.cron.enable = true;`.
 
 ## Перенос со старого сервера
 
