@@ -259,13 +259,18 @@ set_rules() {
 }
 
 write_tpl() {
-	local bk="${XUIDB}.bak-geoexit-$(date +%F_%H%M%S)"
-	if [[ "$1" != force && "$tpl" == "$(sqlite3 "$XUIDB" "SELECT value FROM settings WHERE key = 'xrayTemplateConfig';")" ]]; then
+	local bk="${XUIDB}.bak-geoexit-$(date +%F_%H%M%S)" ns=0
+	[[ -z "$remove" ]] && ns=$(sqlite3 "$XUIDB" "SELECT count(*) FROM inbounds WHERE NOT json_valid(sniffing) OR json_extract(sniffing, '\$.enabled') IS NOT 1 OR json_extract(sniffing, '\$.routeOnly') IS NOT 1;" 2>/dev/null)
+	if [[ "$1" != force && "${ns:-0}" == 0 && "$tpl" == "$(sqlite3 "$XUIDB" "SELECT value FROM settings WHERE key = 'xrayTemplateConfig';")" ]]; then
 		echo "rules did not change, x-ui not restarted"
 		return
 	fi
 	cp -a "$XUIDB" "$bk"
 	systemctl stop x-ui
+	if [[ "${ns:-0}" != 0 ]]; then
+		sqlite3 "$XUIDB" "UPDATE inbounds SET sniffing = json_insert(json_set(CASE WHEN json_valid(sniffing) THEN sniffing ELSE '{}' END, '\$.enabled', json('true'), '\$.routeOnly', json('true')), '\$.destOverride', json('[\"http\",\"tls\",\"quic\"]'), '\$.metadataOnly', json('false'));"
+		msg_inf "sniffing turned on in $ns inbounds (routeOnly, only for routing), so domain rules work when the client sends an IP"
+	fi
 	printf '%s' "$tpl" > "$GEODIR/.tpl"
 	sqlite3 "$XUIDB" "DELETE FROM settings WHERE key = 'xrayTemplateConfig'; INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', CAST(readfile('$GEODIR/.tpl') AS TEXT));"
 	rm -f "$GEODIR/.tpl"
